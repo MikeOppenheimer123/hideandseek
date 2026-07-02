@@ -1,0 +1,16 @@
+# Secrets — NEVER commit
+.env
+
+# Local JSON state stores (seen mints, settings, phase-2 champions)
+*.json
+!package.json
+!package-lock.json
+!tsconfig.json
+
+# Dependencies & build output
+node_modules/
+dist/
+
+# Logs / OS junk
+*.log
+.DS_Store
