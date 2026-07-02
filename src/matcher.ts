@@ -10,26 +10,40 @@
  */
 
 /**
- * Returns true if any keyword is a case-insensitive substring of the token's
- * name or symbol. Returns the matched keyword too, so alerts can (later) show
- * which keyword hit (§14 — structured for, not required now).
+ * Case-insensitive substring match of any keyword against a token's name,
+ * symbol, OR mint address. The address check catches VANITY contract addresses
+ * (e.g. a "prom"-prefixed mint like promViso3…) at the earliest moment — before
+ * name/symbol metadata even exists. Reports which field hit, so the alert can
+ * say "matched CA" vs "matched name".
+ */
+export function matchToken(
+  fields: { name?: string; symbol?: string; address?: string },
+  keywords: string[]
+): { matched: boolean; keyword?: string; field?: "name" | "symbol" | "address" } {
+  const name = (fields.name || "").toLowerCase();
+  const symbol = (fields.symbol || "").toLowerCase();
+  const address = (fields.address || "").toLowerCase();
+
+  for (const raw of keywords) {
+    const kw = raw.toLowerCase();
+    if (kw === "") continue;
+    if (name.includes(kw)) return { matched: true, keyword: raw, field: "name" };
+    if (symbol.includes(kw)) return { matched: true, keyword: raw, field: "symbol" };
+    if (address.includes(kw)) return { matched: true, keyword: raw, field: "address" };
+  }
+  return { matched: false };
+}
+
+/**
+ * Backwards-compatible name/symbol matcher (no address). Delegates to matchToken.
  */
 export function matchKeyword(
   name: string,
   symbol: string,
   keywords: string[]
 ): { matched: boolean; keyword?: string } {
-  const haystackName = (name || "").toLowerCase();
-  const haystackSymbol = (symbol || "").toLowerCase();
-
-  for (const raw of keywords) {
-    const kw = raw.toLowerCase();
-    if (kw === "") continue;
-    if (haystackName.includes(kw) || haystackSymbol.includes(kw)) {
-      return { matched: true, keyword: raw };
-    }
-  }
-  return { matched: false };
+  const r = matchToken({ name, symbol }, keywords);
+  return { matched: r.matched, keyword: r.keyword };
 }
 
 /** Convenience boolean-only wrapper. */

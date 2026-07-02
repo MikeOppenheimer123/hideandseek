@@ -20,8 +20,9 @@ import * as fs from "fs";
 
 export interface SettingsData {
   keywords: string[]; // lowercased, de-duplicated
-  phase1Enabled: boolean; // mint watching
+  phase1Enabled: boolean; // Metaplex mint watching
   phase2Enabled: boolean; // liquidity watching
+  phase3Enabled: boolean; // Token-2022 mint watching (heavier firehose)
 }
 
 export class SettingsStore {
@@ -44,6 +45,10 @@ export class SettingsStore {
           typeof loaded.phase2Enabled === "boolean"
             ? loaded.phase2Enabled
             : config.seed.phase2Enabled,
+        phase3Enabled:
+          typeof loaded.phase3Enabled === "boolean"
+            ? loaded.phase3Enabled
+            : config.seed.phase3Enabled,
       };
       logger.info(`Loaded settings from ${filePath}`);
     } else {
@@ -52,6 +57,7 @@ export class SettingsStore {
         keywords: normalizeKeywords(config.seed.keywords),
         phase1Enabled: config.seed.phase1Enabled,
         phase2Enabled: config.seed.phase2Enabled,
+        phase3Enabled: config.seed.phase3Enabled,
       };
       this.persist();
       logger.info(`Seeded new settings file at ${filePath} from .env defaults`);
@@ -71,11 +77,16 @@ export class SettingsStore {
     return this.data.phase2Enabled;
   }
 
+  isPhase3Enabled(): boolean {
+    return this.data.phase3Enabled;
+  }
+
   snapshot(): SettingsData {
     return {
       keywords: [...this.data.keywords],
       phase1Enabled: this.data.phase1Enabled,
       phase2Enabled: this.data.phase2Enabled,
+      phase3Enabled: this.data.phase3Enabled,
     };
   }
 
@@ -112,6 +123,13 @@ export class SettingsStore {
     this.data.phase2Enabled = !this.data.phase2Enabled;
     this.persist();
     return this.data.phase2Enabled;
+  }
+
+  /** Flip Phase 3 (Token-2022 mint alerts). Returns the new state. */
+  togglePhase3(): boolean {
+    this.data.phase3Enabled = !this.data.phase3Enabled;
+    this.persist();
+    return this.data.phase3Enabled;
   }
 
   private persist(): void {

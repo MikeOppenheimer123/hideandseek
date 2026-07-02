@@ -123,6 +123,10 @@ export const config = {
     chatId: optional("DEBUG_FEED_CHAT_ID"),
   },
 
+  // Token-2022 mint watcher (Phase 3): optional accountExclude list of
+  // high-traffic mints to shed transfer noise and save streaming credits.
+  token2022ExcludeMints: parseList(optional("TOKEN2022_EXCLUDE_MINTS")),
+
   // ---- SEED DEFAULTS for the settings store (first-run only) ----
   seed: {
     keywords: parseList(optional("MATCH_KEYWORDS", "prom")).map((k) =>
@@ -130,6 +134,7 @@ export const config = {
     ),
     phase1Enabled: parseBool(optional("PHASE1_ENABLED", "true"), true),
     phase2Enabled: parseBool(optional("PHASE2_ENABLED", "false"), false),
+    phase3Enabled: parseBool(optional("PHASE3_ENABLED", "false"), false),
   },
 };
 

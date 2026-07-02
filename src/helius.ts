@@ -31,6 +31,13 @@ export interface StreamOptions {
   name: string;
   /** Program IDs to include in the subscription's accountInclude filter. */
   accountInclude: string[];
+  /**
+   * Optional accountExclude list (credit-efficiency lever): drop any tx that
+   * touches one of these accounts. Use to shed high-traffic noise (e.g. big
+   * Token-2022 mints whose transfers you don't care about) — new-token
+   * creations won't reference them, so they still come through.
+   */
+  accountExclude?: string[];
   /** Called with the raw `params.result` object of each transactionNotification. */
   onTransaction: (result: any) => void;
 }
@@ -127,15 +134,19 @@ export class HeliusStream {
   }
 
   private subscribe(): void {
+    const filter: Record<string, unknown> = {
+      failed: false,
+      accountInclude: this.opts.accountInclude,
+    };
+    if (this.opts.accountExclude && this.opts.accountExclude.length > 0) {
+      filter.accountExclude = this.opts.accountExclude;
+    }
     const request = {
       jsonrpc: "2.0",
       id: 1,
       method: "transactionSubscribe",
       params: [
-        {
-          failed: false,
-          accountInclude: this.opts.accountInclude,
-        },
+        filter,
         {
           commitment: "confirmed",
           encoding: "jsonParsed",

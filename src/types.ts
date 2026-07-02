@@ -14,6 +14,8 @@ export interface MintAlert {
   deployer: string; // fee payer of the tx
   updateAuthority: string; // metadata controller (if different)
   matchedKeyword?: string;
+  matchedField?: "name" | "symbol" | "address"; // why it matched
+  via?: string; // detection source, e.g. "Token-2022" (blank = classic Metaplex)
   supply?: {
     uiSupply: number;
     decimals: number;
