@@ -7,7 +7,7 @@
  * Deliberately independent of the main Telegraf bot in telegram.ts:
  *   - It only calls the Bot API `sendMessage` endpoint via fetch. It NEVER polls
  *     (no getUpdates / launch), so it can safely reuse a bot token that another
- *     project (e.g. the Robinhood tracker) is already running — no 409 conflict.
+ *     project is already running — no 409 conflict.
  *   - Throttled to ~1 msg/sec and capped queue so a burst can't flood Telegram
  *     or grow memory unbounded.
  *

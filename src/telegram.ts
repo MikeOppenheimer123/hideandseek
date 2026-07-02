@@ -24,8 +24,10 @@ export interface BotDeps {
   onPhase1Change: (enabled: boolean) => void;
   /** Called when /liquidity flips — index wires this to start/stop Phase 2. */
   onPhase2Change: (enabled: boolean) => void;
+  /** Called when /token2022 flips — index wires this to start/stop Phase 3. */
+  onPhase3Change: (enabled: boolean) => void;
   /** Live WSS connection state for /status. */
-  getStreamState: () => { phase1: boolean; phase2: boolean };
+  getStreamState: () => { phase1: boolean; phase2: boolean; phase3: boolean };
 }
 
 /** Escape text for Telegram HTML parse mode. */
@@ -103,6 +105,7 @@ export class TelegramBot {
           `/delete &lt;word&gt; — remove a keyword (e.g. <code>/delete prom</code>)\n` +
           `/mint — toggle new-mint alerts (Phase 1)\n` +
           `/liquidity — toggle liquidity-live alerts (Phase 2)\n` +
+          `/token2022 — toggle Token-2022 mint alerts (Phase 3, heavy)\n` +
           `/status — show what's on/off + keywords\n` +
           `/help — this message`
       );
@@ -152,6 +155,18 @@ export class TelegramBot {
       );
     });
 
+    this.bot.command("token2022", async (ctx) => {
+      const enabled = s.togglePhase3();
+      this.deps.onPhase3Change(enabled);
+      await ctx.replyWithHTML(
+        `Token-2022 mint alerts (Phase 3): ${enabled ? ON : OFF}` +
+          (enabled
+            ? `\n⚠️ Heaviest firehose in the project — run during launch windows to save credits.`
+            : "") +
+          this.burnHint()
+      );
+    });
+
     this.bot.command("status", async (ctx) => {
       await ctx.replyWithHTML(this.stateSummary());
     });
@@ -163,28 +178,39 @@ export class TelegramBot {
     const streams = this.deps.getStreamState();
     const uptimeSec = Math.floor((Date.now() - this.deps.startedAt) / 1000);
 
+    const activeCount = [
+      s.isPhase1Enabled(),
+      s.isPhase2Enabled(),
+      s.isPhase3Enabled(),
+    ].filter(Boolean).length;
+
     return (
       `<b>Status</b>\n` +
       `Mint alerts (Phase 1): ${s.isPhase1Enabled() ? ON : OFF}\n` +
       `Liquidity alerts (Phase 2): ${s.isPhase2Enabled() ? ON : OFF}\n` +
+      `Token-2022 mints (Phase 3): ${s.isPhase3Enabled() ? ON : OFF}\n` +
       `Keywords: ${this.kwList(s.getKeywords())}\n` +
-      `WSS — Phase 1: ${streams.phase1 ? "connected" : "down"}, ` +
-      `Phase 2: ${streams.phase2 ? "connected" : "down"}\n` +
+      `WSS — P1: ${streams.phase1 ? "🟢" : "⚪"}, ` +
+      `P2: ${streams.phase2 ? "🟢" : "⚪"}, ` +
+      `P3: ${streams.phase3 ? "🟢" : "⚪"}\n` +
       `Seen mints: ${this.deps.seenStore.size}\n` +
       `Uptime: ${formatUptime(uptimeSec)}` +
-      (s.isPhase1Enabled() && s.isPhase2Enabled()
-        ? `\n⚠️ Both streams ON = two firehoses (~double streaming credits).`
+      (activeCount >= 2
+        ? `\n⚠️ ${activeCount} streams ON = ${activeCount} firehoses (~${activeCount}× streaming credits).`
         : "")
     );
   }
 
   private burnHint(): string {
     const s = this.deps.settings;
-    if (s.isPhase1Enabled() && s.isPhase2Enabled()) {
-      return `\n⚠️ Both streams now ON — ~double the streaming-credit burn.`;
-    }
-    if (!s.isPhase1Enabled() && !s.isPhase2Enabled()) {
-      return `\n💤 Both streams OFF — no credit burn (paused).`;
+    const activeCount = [
+      s.isPhase1Enabled(),
+      s.isPhase2Enabled(),
+      s.isPhase3Enabled(),
+    ].filter(Boolean).length;
+    if (activeCount === 0) return `\n💤 All streams OFF — no credit burn (paused).`;
+    if (activeCount >= 2) {
+      return `\n⚠️ ${activeCount} streams now ON — ~${activeCount}× the streaming-credit burn.`;
     }
     return "";
   }
@@ -208,6 +234,7 @@ export class TelegramBot {
       { command: "delete", description: "Remove a keyword" },
       { command: "mint", description: "Toggle new-mint alerts (Phase 1)" },
       { command: "liquidity", description: "Toggle liquidity-live alerts (Phase 2)" },
+      { command: "token2022", description: "Toggle Token-2022 mint alerts (Phase 3, heavy)" },
       { command: "status", description: "Show what's on/off + keywords" },
       { command: "help", description: "List all commands" },
     ]);
@@ -275,8 +302,14 @@ export class TelegramBot {
         ? `\n🛠️ <b>Update authority:</b> <a href="https://solscan.io/account/${a.updateAuthority}">${a.updateAuthority}</a>`
         : "";
 
+    const viaPart = a.via ? ` (via ${esc(a.via)})` : "";
+    const kwPart = a.matchedKeyword
+      ? ` (kw: <code>${esc(a.matchedKeyword)}</code>${
+          a.matchedField === "address" ? " — matched CA" : ""
+        })`
+      : "";
     const text =
-      `🚨 <b>New token minted</b>${a.matchedKeyword ? ` (kw: <code>${esc(a.matchedKeyword)}</code>)` : ""}\n\n` +
+      `🚨 <b>New token minted</b>${viaPart}${kwPart}\n\n` +
       `🏷️ <b>${esc(a.name || "?")}</b> — <code>${esc(a.symbol || "?")}</code>\n` +
       `🪙 <b>Mint:</b> <a href="https://solscan.io/token/${a.mint}">${a.mint}</a>\n` +
       `👤 <b>Deployer:</b> <a href="https://solscan.io/account/${a.deployer}">${a.deployer}</a>` +

@@ -14,7 +14,12 @@
  * formatting + buttons render, without waiting for a real launch.
  */
 
-import { config, METAPLEX_TOKEN_METADATA_PROGRAM_ID, WSOL_MINT } from "./config";
+import {
+  config,
+  METAPLEX_TOKEN_METADATA_PROGRAM_ID,
+  TOKEN_2022_PROGRAM_ID,
+  WSOL_MINT,
+} from "./config";
 import { logger } from "./logger";
 import { SeenMintStore, ChampionStore } from "./store";
 import { SettingsStore } from "./settings";
@@ -23,8 +28,10 @@ import {
   decodeMetadataEvents,
   getMintSupply,
 } from "./helius";
-import { matchKeyword } from "./matcher";
+import { matchToken } from "./matcher";
 import { poolProgramIds, evaluatePoolCreation, decideChampion, PoolCreation } from "./phase2";
+import { decodeToken2022Events } from "./token2022";
+import { getTokenMeta } from "./meta";
 import { DebugFeed } from "./debugfeed";
 import { TelegramBot } from "./telegram";
 import { MintAlert, LiquidityAlert } from "./types";
@@ -69,6 +76,18 @@ async function main(): Promise<void> {
     },
   });
 
+  // ---- Phase 3 stream: Token-2022 program (heaviest firehose) ----
+  const phase3Stream = new HeliusStream({
+    name: "phase3",
+    accountInclude: [TOKEN_2022_PROGRAM_ID],
+    accountExclude: config.token2022ExcludeMints, // shed high-traffic noise (credits)
+    onTransaction: (result) => {
+      handlePhase3(result).catch((err) =>
+        logger.debug("phase3 handler error", err)
+      );
+    },
+  });
+
   // ---- Telegram bot ----
   const bot = new TelegramBot({
     settings,
@@ -76,9 +95,11 @@ async function main(): Promise<void> {
     startedAt,
     onPhase1Change: (enabled) => (enabled ? phase1Stream.start() : phase1Stream.stop()),
     onPhase2Change: (enabled) => (enabled ? phase2Stream.start() : phase2Stream.stop()),
+    onPhase3Change: (enabled) => (enabled ? phase3Stream.start() : phase3Stream.stop()),
     getStreamState: () => ({
       phase1: phase1Stream.isConnected(),
       phase2: phase2Stream.isConnected(),
+      phase3: phase3Stream.isConnected(),
     }),
   });
 
@@ -92,9 +113,9 @@ async function main(): Promise<void> {
       if (seenStore.has(ev.mint)) continue;
 
       // Match FIRST (name came free in the event) — non-matches cost 0 lookups.
-      const { matched, keyword } = matchKeyword(
-        ev.name,
-        ev.symbol,
+      // Also match the mint ADDRESS, to catch vanity CAs.
+      const { matched, keyword, field } = matchToken(
+        { name: ev.name, symbol: ev.symbol, address: ev.mint },
         settings.getKeywords()
       );
       if (!matched) {
@@ -115,6 +136,7 @@ async function main(): Promise<void> {
         deployer: ev.feePayer,
         updateAuthority: ev.updateAuthority,
         matchedKeyword: keyword,
+        matchedField: field,
         supply: supply
           ? { uiSupply: supply.uiSupply, decimals: supply.decimals }
           : null,
@@ -122,6 +144,54 @@ async function main(): Promise<void> {
       bot.sendAlert(alert);
 
       // Record only after alerting, so a crash before alert doesn't hide a retry.
+      seenStore.add(ev.mint);
+    }
+  }
+
+  /** Phase 3: Token-2022 mint -> dedupe -> match (name/symbol/CA) -> enrich -> alert. */
+  async function handlePhase3(result: any): Promise<void> {
+    const events = decodeToken2022Events(result);
+    for (const ev of events) {
+      if (seenStore.has(ev.mint)) continue;
+
+      // Match on name/symbol (if present) AND the mint address (vanity CAs).
+      const { matched, keyword, field } = matchToken(
+        { name: ev.name, symbol: ev.symbol, address: ev.mint },
+        settings.getKeywords()
+      );
+      if (!matched) continue;
+
+      logger.info(
+        `MATCH (token-2022): ${ev.symbol ?? "?"} — ${ev.mint} (via ${field})`
+      );
+
+      // Enrich: supply for the 21M check; name/symbol if not in the mint tx yet.
+      const supply = await getMintSupply(ev.mint);
+      let name = ev.name ?? "";
+      let symbol = ev.symbol ?? "";
+      if (!name && !symbol) {
+        const meta = await getTokenMeta(ev.mint);
+        if (meta) {
+          name = meta.name;
+          symbol = meta.symbol;
+        }
+      }
+
+      const alert: MintAlert = {
+        kind: "mint",
+        name,
+        symbol,
+        mint: ev.mint,
+        deployer: ev.feePayer,
+        updateAuthority: ev.feePayer,
+        matchedKeyword: keyword,
+        matchedField: field,
+        via: "Token-2022",
+        supply: supply
+          ? { uiSupply: supply.uiSupply, decimals: supply.decimals }
+          : null,
+      };
+      bot.sendAlert(alert);
       seenStore.add(ev.mint);
     }
   }
@@ -167,15 +237,28 @@ async function main(): Promise<void> {
 
   if (settings.isPhase1Enabled()) phase1Stream.start();
   if (settings.isPhase2Enabled()) phase2Stream.start();
+  if (settings.isPhase3Enabled()) phase3Stream.start();
 
-  if (settings.isPhase1Enabled() && settings.isPhase2Enabled()) {
+  const activeStreams = [
+    settings.isPhase1Enabled(),
+    settings.isPhase2Enabled(),
+    settings.isPhase3Enabled(),
+  ].filter(Boolean).length;
+
+  if (activeStreams >= 2) {
     logger.warn(
-      "Both Phase 1 AND Phase 2 streams are ON — two firehoses running at once " +
-        "(~double the streaming-credit burn)."
+      `${activeStreams} streams ON at once — ${activeStreams} firehoses ` +
+        `(~${activeStreams}× the streaming-credit burn). Run only during launch windows.`
     );
   }
-  if (!settings.isPhase1Enabled() && !settings.isPhase2Enabled()) {
-    logger.info("Both phases OFF — no streams connected (paused, no credit burn).");
+  if (activeStreams === 0) {
+    logger.info("All phases OFF — no streams connected (paused, no credit burn).");
+  }
+  if (settings.isPhase3Enabled()) {
+    logger.warn(
+      "Phase 3 (Token-2022) is the heaviest firehose — transfers dominate its " +
+        "traffic. Prefer running it only during launch windows."
+    );
   }
 
   logger.info("Hide&Seek is listening.");
@@ -185,6 +268,7 @@ async function main(): Promise<void> {
     logger.info(`Received ${signal}, shutting down…`);
     phase1Stream.stop();
     phase2Stream.stop();
+    phase3Stream.stop();
     bot.stop(signal);
     process.exit(0);
   };
@@ -238,7 +322,7 @@ async function runPhase2Simulation(bot: TelegramBot, debugFeed: DebugFeed): Prom
   logger.info("SIMULATE PHASE 2: exercising champion decision logic…");
 
   // Also fire a sample line at the debug feed so we can confirm delivery to the
-  // separate (Robinhood) chat end-to-end.
+  // separate debug chat end-to-end.
   debugFeed.send(
     formatDebugLine({
       programName: "Raydium AMM v4 (simulated)",
